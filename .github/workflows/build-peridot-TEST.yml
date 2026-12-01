@@ -81,9 +81,10 @@ jobs:
             case $proj in video-driver) OPTS="$OPTS CONFIG_ARCH_VOLCANO=n";; esac
             case $proj in camera-kernel) OPTS="$OPTS KERNEL_ROOT=$KS";; esac
             case $proj in datarmnet/core) INC="$INC $(find $MODS/dataipa -name 'ipa.h' -printf '%h\n' | sort -u | sed 's/^/-I/' | tr '\n' ' ') -I$MODS/dataipa/drivers/platform/msm/include";; esac
+            if [ "$proj" = audio-kernel ]; then sed -i -E '1s#.*#obj-y := dsp/ ipc/ soc/ asoc/#' $D/Kbuild; fi
             if [ "$proj" = audio-kernel ]; then sed -i -E '/^[[:space:]]*obj-y[[:space:]]*\+=[[:space:]]*\.\/[[:space:]]*$/d' $D/asoc/codecs/Kbuild; fi
             if [ "$proj" = audio-kernel ]; then F=$D/asoc/codecs/pa_combine/src/fs19xx/fsm_core.c; grep -q 'fsm_config_t \*fsm_get_config(void);' $F || sed -i 's/^int fsm_skip_device(/fsm_config_t *fsm_get_config(void);\nint fsm_skip_device(/' $F; fi
-            JN=$(nproc); case $proj in audio-kernel|video-driver) JN=1;; esac
+            JN=$(nproc); case $proj in video-driver) JN=1;; esac
             echo "== $proj $OPTS"
             make -C $KS O=$OUT ARCH=arm64 LLVM=1 CC=clang-17 LD=ld.lld-17 AR=llvm-ar-17 NM=llvm-nm-17 OBJCOPY=llvm-objcopy-17 OBJDUMP=llvm-objdump-17 STRIP=llvm-strip-17 CROSS_COMPILE=aarch64-linux-gnu- M=$D KERNEL_SRC=$KS KBUILD_EXTRA_SYMBOLS="$SYMS" $OPTS KCFLAGS="-w -Wno-error -I$KS $INC $CH" modules -j$JN > $GITHUB_WORKSPACE/modlogs/$LOGN.log 2>&1
             echo "$proj exit $?" | tee -a $GITHUB_WORKSPACE/modlogs/summary.txt
