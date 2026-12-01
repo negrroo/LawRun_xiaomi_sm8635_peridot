@@ -1,0 +1,103 @@
+name: TEST build peridot (Poco F6) kernel + dtbs (LineageOS GKI 5.10, BETA, NOT a release)
+on:
+  push:
+    branches: [lawrun-peridot]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          path: kernel
+      - uses: actions/checkout@v4
+        with:
+          repository: negrroo/LawRun_xiaomi_sm8635_peridot-devicetrees
+          ref: lineage-24.0
+          fetch-depth: 1
+          path: sm8635-devicetrees
+      - uses: actions/checkout@v4
+        with:
+          repository: negrroo/LawRun_xiaomi_sm8635_peridot-modules
+          ref: lineage-24.0
+          fetch-depth: 1
+          path: sm8635-modules
+      - name: Toolchain
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          echo 'deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-17 main' | sudo tee /etc/apt/sources.list.d/llvm17.list
+          sudo apt-get update
+          sudo apt-get install -y clang-17 lld-17 llvm-17 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi bc bison flex libssl-dev libelf-dev zip python3 ccache jq dwarves cpio
+          for t in ar nm objcopy objdump strip readelf ranlib size strings; do sudo ln -sf /usr/bin/llvm-$t-17 /usr/local/bin/llvm-$t; done
+          sudo ln -sf /usr/bin/ld.lld-17 /usr/local/bin/ld.lld
+          sudo ln -sf /usr/bin/clang-17 /usr/local/bin/clang
+      - name: Layout like the Lineage tree
+        run: |
+          cd kernel
+          ls arch/arm64/boot/dts | head -20 || true
+          ls -la arch/arm64/boot/dts/vendor 2>/dev/null | head -3 || true
+          rm -rf arch/arm64/boot/dts/vendor
+          ln -s $GITHUB_WORKSPACE/sm8635-devicetrees arch/arm64/boot/dts/vendor
+          ls arch/arm64/boot/dts/vendor/qcom | grep -i 'peridot\|pineapple' | head -20
+      - name: Build kernel + dtbs
+        run: |
+          cd kernel
+          export ARCH=arm64 SUBARCH=arm64 KBUILD_BUILD_USER=negrroo KBUILD_BUILD_HOST=lawrun
+          M="make O=out ARCH=arm64 LLVM=1 CC=clang-17 LD=ld.lld-17 AR=llvm-ar-17 NM=llvm-nm-17 OBJCOPY=llvm-objcopy-17 OBJDUMP=llvm-objdump-17 STRIP=llvm-strip-17 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-"
+          $M gki_defconfig vendor/pineapple_GKI.config vendor/peridot_GKI.config
+          scripts/config --file out/.config -d CC_WERROR --set-str LOCALVERSION "-LawRun"
+          yes '' | $M oldconfig
+          $M -j$(nproc) KCFLAGS='-w -Wno-error' Image modules dtbs 2>&1 | tee ../build.log; test ${PIPESTATUS[0]} -eq 0
+          ls -la out/arch/arm64/boot/ | head; find out -name 'peridot*.dtb*' -o -name 'pineapple*.dtb' | head; find out -name '*.ko' | wc -l
+      - name: Build vendor external modules (best effort, per project)
+        run: |
+          set +e
+          KS=$GITHUB_WORKSPACE/kernel; OUT=$KS/out
+          MODS=$GITHUB_WORKSPACE/sm8635-modules/qcom/opensource
+          mkdir -p $GITHUB_WORKSPACE/ko $GITHUB_WORKSPACE/modlogs
+          SYMS=""
+          export ARCH=arm64 SUBARCH=arm64
+          for proj in mmrm-driver mm-drivers/sync_fence mm-drivers/msm_ext_display mm-drivers/hw_fence securemsm-kernel synx-kernel display-drivers audio-kernel camera-kernel dsp-kernel eva-kernel video-driver graphics-kernel dataipa datarmnet/core datarmnet-ext/aps datarmnet-ext/offload datarmnet-ext/shs datarmnet-ext/sch datarmnet-ext/wlan datarmnet-ext/perf_tether touch-drivers bt-kernel spu-kernel mm-sys-kernel/ubwcp; do
+            LOGN=$(echo $proj | tr / _)
+            D=$MODS/$proj
+            [ -d "$D" ] || continue
+            ROOTS=$(grep -ohE '[A-Z_]+_ROOT[ ]*[:+]?=[ ]*\$\(KERNEL_SRC\)/\$\(M\)' $D/Makefile | sed -E 's/[ ]*[:+]?=.*//' | sort -u)
+            OPTS=""
+            for r in $ROOTS; do OPTS="$OPTS $r=$D"; done
+            CONF=$(ls $D/config/*pineapple*conf 2>/dev/null | grep -v tui | head -1)
+            if [ -n "$CONF" ]; then OPTS="$OPTS $(sed -n 's/^export //p' $CONF | grep -v SYNC_FILE | { if [ "$proj" = video-driver ]; then cat; else sed 's/=y$/=m/'; fi; } | tr '\n' ' ')"; fi
+            INC=$(find $D -name '*.h' -printf '%h\n' | sort -u | sed 's/^/-I/' | tr '\n' ' ')
+            case $proj in datarmnet-ext/*) INC="$INC $(find $MODS/datarmnet/core -name '*.h' -printf '%h\n' | sort -u | sed 's/^/-I/' | tr '\n' ' ')";; esac
+            INC="$INC -I$KS/drivers/clk/qcom -I$KS/drivers/media/platform/msm/synx"
+            CH=""; if [ -n "$CONF" ]; then if [ -f "${CONF%.conf}.h" ]; then CH="-include ${CONF%.conf}.h"; else CH="-include ${CONF%.conf}conf.h"; fi; fi
+            JN=$(nproc); [ "$proj" = audio-kernel ] && JN=1
+            echo "== $proj $OPTS"
+            make -C $KS O=$OUT ARCH=arm64 LLVM=1 CC=clang-17 LD=ld.lld-17 AR=llvm-ar-17 NM=llvm-nm-17 OBJCOPY=llvm-objcopy-17 OBJDUMP=llvm-objdump-17 STRIP=llvm-strip-17 CROSS_COMPILE=aarch64-linux-gnu- M=$D KBUILD_EXTRA_SYMBOLS="$SYMS" $OPTS KCFLAGS="-w -Wno-error -I$KS $INC $CH" modules -j$JN > $GITHUB_WORKSPACE/modlogs/$LOGN.log 2>&1
+            echo "$proj exit $?" | tee -a $GITHUB_WORKSPACE/modlogs/summary.txt
+            [ -f $D/Module.symvers ] && SYMS="$SYMS $D/Module.symvers"
+            find $D -name '*.ko' -exec cp {} $GITHUB_WORKSPACE/ko/ \;
+          done
+          find $OUT -name '*.ko' -exec cp {} $GITHUB_WORKSPACE/ko/ \;
+          for f in $GITHUB_WORKSPACE/ko/*.ko; do llvm-strip-17 --strip-debug $f; done
+          du -sh $GITHUB_WORKSPACE/ko
+          mkdir -p $GITHUB_WORKSPACE/boot
+          cp $OUT/arch/arm64/boot/Image $GITHUB_WORKSPACE/boot/ 
+          find $OUT/arch/arm64/boot -name '*.dtb' -o -name '*.dtbo' | xargs -I{} cp {} $GITHUB_WORKSPACE/boot/
+          cp $OUT/.config $GITHUB_WORKSPACE/boot/config
+          cp $OUT/modules.order $GITHUB_WORKSPACE/boot/ 2>/dev/null
+          ls $GITHUB_WORKSPACE/boot | head -50
+          ls $GITHUB_WORKSPACE/ko | wc -l; cat $GITHUB_WORKSPACE/modlogs/summary.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: peridot-modules
+          path: |
+            ko
+            boot
+            modlogs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: peridot-build-log
+          path: build.log
