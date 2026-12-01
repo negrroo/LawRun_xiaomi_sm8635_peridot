@@ -81,6 +81,7 @@ jobs:
             case $proj in video-driver) OPTS="$OPTS CONFIG_ARCH_VOLCANO=n";; esac
             case $proj in camera-kernel) OPTS="$OPTS KERNEL_ROOT=$KS";; esac
             case $proj in datarmnet/core) INC="$INC $(find $MODS/dataipa -name 'ipa.h' -printf '%h\n' | sort -u | sed 's/^/-I/' | tr '\n' ' ') -I$MODS/dataipa/drivers/platform/msm/include";; esac
+            if [ "$proj" = audio-kernel ]; then sed -i -E '/^[[:space:]]*obj-y[[:space:]]*\+=[[:space:]]*\.\/[[:space:]]*$/d' $D/asoc/codecs/Kbuild; fi
             if [ "$proj" = audio-kernel ]; then F=$D/asoc/codecs/pa_combine/src/fs19xx/fsm_core.c; grep -q 'fsm_config_t \*fsm_get_config(void);' $F || sed -i 's/^int fsm_skip_device(/fsm_config_t *fsm_get_config(void);\nint fsm_skip_device(/' $F; fi
             JN=$(nproc); case $proj in audio-kernel|video-driver) JN=1;; esac
             echo "== $proj $OPTS"
