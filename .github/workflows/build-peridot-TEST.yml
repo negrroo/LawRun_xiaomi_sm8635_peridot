@@ -58,7 +58,7 @@ jobs:
           mkdir -p $GITHUB_WORKSPACE/ko $GITHUB_WORKSPACE/modlogs
           SYMS=""
           export ARCH=arm64 SUBARCH=arm64
-          for proj in mmrm-driver mm-drivers/sync_fence mm-drivers/msm_ext_display mm-drivers/hw_fence securemsm-kernel synx-kernel display-drivers audio-kernel camera-kernel dsp-kernel eva-kernel video-driver graphics-kernel dataipa datarmnet/core datarmnet-ext/aps datarmnet-ext/offload datarmnet-ext/shs datarmnet-ext/sch datarmnet-ext/wlan datarmnet-ext/perf_tether touch-drivers bt-kernel spu-kernel mm-sys-kernel/ubwcp; do
+          for proj in mmrm-driver mm-drivers/sync_fence mm-drivers/msm_ext_display mm-drivers/hw_fence securemsm-kernel synx-kernel display-drivers dsp-kernel audio-kernel camera-kernel eva-kernel video-driver graphics-kernel datarmnet-ext/mem dataipa datarmnet/core datarmnet-ext/aps datarmnet-ext/offload datarmnet-ext/shs datarmnet-ext/sch datarmnet-ext/wlan datarmnet-ext/perf_tether touch-drivers bt-kernel spu-kernel mm-sys-kernel/ubwcp; do
             LOGN=$(echo $proj | tr / _)
             D=$MODS/$proj
             [ -d "$D" ] || continue
@@ -69,12 +69,17 @@ jobs:
             CONF=$(ls $D/config/*pineapple*conf 2>/dev/null | grep -v tui | head -1)
             case $proj in mm-drivers/*) CONF="";; esac
             if [ -n "$CONF" ] && [ ! -f "${CONF%.conf}.h" ] && [ ! -f "${CONF%.conf}conf.h" ]; then sed -n 's/^export \(CONFIG_[A-Za-z0-9_]*\)=y/#define \1 1/p' $CONF > ${CONF%.conf}conf.h; fi
-            if [ -n "$CONF" ]; then OPTS="$OPTS $(sed -n 's/^export //p' $CONF | grep -v SYNC_FILE | { if [ "$proj" = video-driver ]; then cat; else sed 's/=y$/=m/'; fi; } | tr '\n' ' ')"; fi
+            if [ -n "$CONF" ]; then OPTS="$OPTS $(sed -n 's/^export //p' $CONF | sed -E 's/ *= */=/' | grep -v SYNC_FILE | { if [ "$proj" = video-driver ]; then cat; else sed 's/=y$/=m/'; fi; } | tr '\n' ' ')"; fi
             INC=$(find $D -name '*.h' -printf '%h\n' | sort -u | sed 's/^/-I/' | tr '\n' ' ')
-            case $proj in datarmnet-ext/*) INC="$INC $(find $MODS/datarmnet/core -name '*.h' -printf '%h\n' | sort -u | sed 's/^/-I/' | tr '\n' ' ')";; esac
+            case $proj in datarmnet-ext/*) INC="$INC -I$MODS/datarmnet-ext/mem $(find $MODS/datarmnet/core -name '*.h' -printf '%h\n' | sort -u | sed 's/^/-I/' | tr '\n' ' ')";; esac
             case $proj in dataipa|datarmnet/core) INC="$INC -I$MODS/datarmnet-ext/mem";; esac
             INC="$INC -I$KS/drivers/clk/qcom -I$KS/drivers/media/platform/msm/synx"
             CH=""; if [ -n "$CONF" ]; then if [ -f "${CONF%.conf}.h" ]; then CH="-include ${CONF%.conf}.h"; else CH="-include ${CONF%.conf}conf.h"; fi; fi
+            case $proj in camera-kernel|video-driver) OPTS="$OPTS BOARD_PLATFORM=cliffs";; esac
+            case $proj in video-driver) OPTS="$OPTS CONFIG_ARCH_VOLCANO=n";; esac
+            case $proj in camera-kernel) OPTS="$OPTS KERNEL_ROOT=$KS";; esac
+            case $proj in datarmnet/core) INC="$INC $(find $MODS/dataipa -name 'ipa.h' -printf '%h\n' | sort -u | sed 's/^/-I/' | tr '\n' ' ') -I$MODS/dataipa/drivers/platform/msm/include";; esac
+            if [ "$proj" = audio-kernel ]; then F=$D/asoc/codecs/pa_combine/src/fs19xx/fsm_core.c; grep -q 'fsm_config_t \*fsm_get_config(void);' $F || sed -i 's/^int fsm_skip_device(/fsm_config_t *fsm_get_config(void);\nint fsm_skip_device(/' $F; fi
             JN=$(nproc); [ "$proj" = audio-kernel ] && JN=1
             echo "== $proj $OPTS"
             make -C $KS O=$OUT ARCH=arm64 LLVM=1 CC=clang-17 LD=ld.lld-17 AR=llvm-ar-17 NM=llvm-nm-17 OBJCOPY=llvm-objcopy-17 OBJDUMP=llvm-objdump-17 STRIP=llvm-strip-17 CROSS_COMPILE=aarch64-linux-gnu- M=$D KERNEL_SRC=$KS KBUILD_EXTRA_SYMBOLS="$SYMS" $OPTS KCFLAGS="-w -Wno-error -I$KS $INC $CH" modules -j$JN > $GITHUB_WORKSPACE/modlogs/$LOGN.log 2>&1
